@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tap Tempo" />
+  <meta name="theme-color" content="#0f0f12" />
+  <title>Tap Tempo</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0f0f12;
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      font-family: -apple-system, 'SF Pro Display', 'Helvetica Neue', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+    #app {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      overflow: hidden;
+    }
+    #glow {
+      position: absolute;
+      width: 340px;
+      height: 340px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,185,60,0.04) 0%, transparent 70%);
+      transition: background 0.08s ease;
+      pointer-events: none;
+    }
+    #glow.pulse { background: radial-gradient(circle, rgba(255,185,60,0.13) 0%, transparent 70%); }
+    #ring {
+      position: absolute;
+      width: 220px;
+      height: 220px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255,185,60,0.15);
+      transition: border-color 0.08s ease, transform 0.08s ease;
+      pointer-events: none;
+    }
+    #ring.pulse { border-color: rgba(255,185,60,0.7); transform: scale(1.06); }
+    #center { position: relative; text-align: center; z-index: 1; }
+    #bpm-display {
+      font-size: 72px;
+      font-weight: 200;
+      letter-spacing: -4px;
+      color: rgba(255,255,255,0.18);
+      font-variant-numeric: tabular-nums;
+      font-family: 'SF Mono', 'Menlo', 'Monaco', monospace;
+      line-height: 1;
+      transition: font-size 0.2s ease, color 0.2s ease, transform 0.08s ease;
+    }
+    #bpm-display.active { font-size: 96px; color: #fff; }
+    #bpm-display.pulse { transform: scale(1.04); }
+    #tempo-label {
+      margin-top: 12px;
+      font-size: 13px;
+      font-weight: 400;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.2);
+      transition: color 0.3s ease;
+      min-height: 20px;
+    }
+    #tempo-label.active { color: rgba(255,185,60,0.85); }
+    #dots { margin-top: 24px; display: flex; gap: 6px; justify-content: center; align-items: center; }
+    .dot { width: 5px; height: 5px; border-radius: 50%; background: rgba(255,255,255,0.1); transition: all 0.15s ease; }
+    .dot.filled { width: 7px; height: 7px; background: rgba(255,185,60,0.9); }
+    #hint {
+      position: absolute;
+      bottom: 52px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.18);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      pointer-events: none;
+      transition: bottom 0.2s ease;
+    }
+    #reset-btn {
+      position: absolute;
+      bottom: 52px;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px;
+      padding: 8px 22px;
+      color: rgba(255,255,255,0.4);
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      cursor: pointer;
+      font-family: inherit;
+      display: none;
+    }
+    .ripple {
+      position: absolute;
+      border-radius: 50%;
+      background: rgba(255,185,60,0.18);
+      transform: translate(-50%, -50%);
+      animation: rippleOut 0.7s ease-out forwards;
+      pointer-events: none;
+      width: 0; height: 0;
+    }
+    @keyframes rippleOut {
+      0%   { width: 0;     height: 0;     opacity: 1; }
+      100% { width: 400px; height: 400px; opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="glow"></div>
+    <div id="ring"></div>
+    <div id="center">
+      <div id="bpm-display">•••</div>
+      <div id="tempo-label">tap the beat</div>
+      <div id="dots"></div>
+    </div>
+    <div id="hint">tap anywhere · resets after silence</div>
+    <button id="reset-btn">Reset</button>
+  </div>
+  <script>
+    const MAX_TAPS = 16; // ← change this number to adjust tap averaging
+    const RESET_TIMEOUT = 2500;
+
+    let taps = [], bpm = null, resetTimer = null, pulseTimer = null, pulseInterval = null, lastTouchTime = 0;
+
+    const app = document.getElementById('app');
+    const glow = document.getElementById('glow');
+    const ring = document.getElementById('ring');
+    const bpmDisplay = document.getElementById('bpm-display');
+    const tempoLabel = document.getElementById('tempo-label');
+    const dotsEl = document.getElementById('dots');
+    const hint = document.getElementById('hint');
+    const resetBtn = document.getElementById('reset-btn');
+
+    for (let i = 0; i < MAX_TAPS; i++) {
+      const d = document.createElement('div');
+      d.className = 'dot'; d.id = `dot-${i}`;
+      dotsEl.appendChild(d);
+    }
+
+    function getBPM(times) {
+      if (times.length < 2) return null;
+      const gaps = [];
+      for (let i = 1; i < times.length; i++) gaps.push(times[i] - times[i-1]);
+      return Math.round(60000 / (gaps.reduce((a,b) => a+b, 0) / gaps.length));
+    }
+
+    function tempoName(b) {
+      if (b < 60) return 'Largo'; if (b < 66) return 'Larghetto';
+      if (b < 76) return 'Adagio'; if (b < 108) return 'Andante';
+      if (b < 120) return 'Moderato'; if (b < 156) return 'Allegro';
+      if (b < 176) return 'Vivace'; if (b < 200) return 'Presto';
+      return 'Prestissimo';
+    }
+
+    function flashPulse() {
+      [glow, ring, bpmDisplay].forEach(el => el.classList.add('pulse'));
+      clearTimeout(pulseTimer);
+      pulseTimer = setTimeout(() => [glow, ring, bpmDisplay].forEach(el => el.classList.remove('pulse')), 120);
+    }
+
+    function updateUI() {
+      if (bpm) {
+        bpmDisplay.textContent = bpm;
+        bpmDisplay.classList.add('active');
+        tempoLabel.textContent = `BPM · ${tempoName(bpm)}`;
+        tempoLabel.classList.add('active');
+        hint.style.bottom = '100px';
+        hint.textContent = `${taps.length} tap${taps.length !== 1 ? 's' : ''}`;
+        resetBtn.style.display = 'block';
+      } else {
+        bpmDisplay.textContent = '•••';
+        bpmDisplay.classList.remove('active');
+        tempoLabel.textContent = 'tap the beat';
+        tempoLabel.classList.remove('active');
+        hint.style.bottom = '52px';
+        hint.textContent = 'tap anywhere · resets after silence';
+        resetBtn.style.display = 'none';
+      }
+      for (let i = 0; i < MAX_TAPS; i++) {
+        document.getElementById(`dot-${i}`)[i < taps.length ? 'classList' : 'classList'][i < taps.length ? 'add' : 'remove']('filled');
+      }
+    }
+
+    function handleTap(e) {
+      const now = Date.now();
+      if (e.type === 'touchstart') { lastTouchTime = now; e.preventDefault(); }
+      else if (e.type === 'click' && now - lastTouchTime < 500) return;
+
+      const rect = app.getBoundingClientRect();
+      const touch = e.touches && e.touches[0];
+      const x = (touch ? touch.clientX : e.clientX) - rect.left;
+      const y = (touch ? touch.clientY : e.clientY) - rect.top;
+      const r = document.createElement('div');
+      r.className = 'ripple'; r.style.left = x+'px'; r.style.top = y+'px';
+      app.appendChild(r); setTimeout(() => r.remove(), 700);
+
+      flashPulse();
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => { taps = []; bpm = null; clearInterval(pulseInterval); updateUI(); }, RESET_TIMEOUT);
+
+      taps = [...taps, now].slice(-MAX_TAPS);
+      const calculated = getBPM(taps);
+      if (calculated) {
+        bpm = calculated;
+        clearInterval(pulseInterval);
+        pulseInterval = setInterval(flashPulse, 60000 / bpm);
+      }
+      updateUI();
+    }
+
+    function handleReset(e) {
+      e.stopPropagation();
+      clearTimeout(resetTimer); clearInterval(pulseInterval);
+      taps = []; bpm = null; updateUI();
+    }
+
+    app.addEventListener('touchstart', handleTap, { passive: false });
+    app.addEventListener('click', handleTap);
+    resetBtn.addEventListener('touchstart', handleReset, { passive: false });
+    resetBtn.addEventListener('click', handleReset);
+
+    updateUI();
+  </script>
+</body>
+</html>
